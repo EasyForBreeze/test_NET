@@ -128,7 +128,7 @@ public sealed class EnrollmentService
             return ServiceError.NotFound;
         }
 
-        var result = await _transactions.RunAsync<ServiceResult<bool>>(async token =>
+        return await _transactions.RunAsync<ServiceResult<EnrollmentCardResponse>>(async token =>
         {
             var scheduledClass = await _unitOfWork.Class.GetForUpdateAsync(existing.ClassId, token);
             var enrollment = await _unitOfWork.Enrollment.GetForUpdateAsync(enrollmentId, token);
@@ -155,15 +155,13 @@ public sealed class EnrollmentService
 
             if (delta == 0)
             {
-                return ServiceResult<bool>.Success(true);
+                return await _cards.GetAsync(userId, enrollmentId, token);
             }
 
-            if (delta < 0)
-            {
-                await _promoter.LockPassesAsync(scheduledClass.Id, userId, token);
-            }
-
-            var pass = await GetPassForUpdateAsync(userId, token);
+            var queue = delta < 0
+                ? await _promoter.LockAsync(scheduledClass, userId, -delta, -delta, today, token)
+                : null;
+            var pass = queue is null ? await GetPassForUpdateAsync(userId, token) : queue.Passes[userId];
 
             if (delta > 0)
             {
@@ -186,20 +184,13 @@ public sealed class EnrollmentService
 
             // решение: уменьшение брони освобождает места так же, как отмена, поэтому они тоже
             // уходят ожидающим — иначе их заберёт обычная запись в обход очереди.
-            if (delta < 0)
+            if (queue is not null)
             {
-                await _promoter.PromoteAsync(scheduledClass, now, token);
+                await _promoter.PromoteAsync(scheduledClass, queue, now, token);
             }
 
-            return ServiceResult<bool>.Success(true);
+            return await _cards.GetAsync(userId, enrollmentId, token);
         }, ct);
-
-        if (!result.IsSuccess)
-        {
-            return ServiceResult<EnrollmentCardResponse>.Failure(result.Error!);
-        }
-
-        return await _cards.GetAsync(userId, enrollmentId, ct);
     }
 
     public async Task<ServiceResult<CancelEnrollmentResponse>> CancelAsync(
@@ -243,14 +234,12 @@ public sealed class EnrollmentService
 
             var refund = BookingRules.RefundOnCancel(scheduledClass, enrollment, now);
 
-            if (!scheduledClass.IsCancelled)
-            {
-                await _promoter.LockPassesAsync(scheduledClass.Id, userId, token);
-            }
+            var queue = scheduledClass.IsCancelled ? null
+                : await _promoter.LockAsync(scheduledClass, userId, enrollment.Seats, refund, DateOnly.FromDateTime(now), token);
 
             if (refund > 0)
             {
-                var pass = await GetPassForUpdateAsync(userId, token);
+                var pass = queue is null ? await GetPassForUpdateAsync(userId, token) : queue.Passes[userId];
                 pass.RemainingVisits += refund;
             }
 
@@ -259,9 +248,9 @@ public sealed class EnrollmentService
             enrollment.RefundedVisits = refund;
             await _unitOfWork.SaveChangesAsync(token);
 
-            if (!scheduledClass.IsCancelled)
+            if (queue is not null)
             {
-                await _promoter.PromoteAsync(scheduledClass, now, token);
+                await _promoter.PromoteAsync(scheduledClass, queue, now, token);
             }
 
             return ServiceResult<CancelEnrollmentResponse>.Success(ToCancelResponse(enrollment));
@@ -280,7 +269,7 @@ public sealed class EnrollmentService
         {
             Id = enrollment.Id,
             Status = EnrollmentStatuses.Cancelled,
-            RefundedVisits = enrollment.RefundedVisits ?? 0
+            RefundedVisits = enrollment.RefundedVisits ?? throw new InvalidOperationException("Cancelled enrollment has no refund amount.")
         };
     }
 }

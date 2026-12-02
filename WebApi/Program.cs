@@ -62,14 +62,9 @@ builder.Services.AddSingleton<ICacheService>(provider =>
 
 builder.Services.TryAddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<ClubClock>();
-builder.Services.AddSingleton(
-    builder.Configuration.GetSection("RateLimiting").Get<UserRateLimitOptions>() ?? new UserRateLimitOptions());
+builder.Services.AddSingleton(provider => provider.GetRequiredService<IConfiguration>()
+    .GetSection("RateLimiting").Get<UserRateLimitOptions>() ?? new UserRateLimitOptions());
 builder.Services.AddSingleton<IUserRateLimiter, RedisUserRateLimiter>();
-
-builder.Services.AddSingleton(
-    builder.Configuration.GetSection("Idempotency").Get<IdempotencyOptions>() ?? new IdempotencyOptions());
-builder.Services.AddSingleton<IdempotencyCleanup>();
-builder.Services.AddHostedService(provider => provider.GetRequiredService<IdempotencyCleanup>());
 
 builder.Services.AddScoped<TransactionRunner>();
 builder.Services.AddScoped<IdempotencyGuard>();

@@ -27,16 +27,4 @@ public class IdempotencyRepository : GenericRepository<IdempotencyRecord>, IIdem
             .AsNoTracking()
             .FirstOrDefaultAsync(x => x.UserId == userId && x.Scope == scope && x.KeyHash == keyHash, ct);
     }
-
-    public async Task<int> DeleteCreatedBeforeAsync(DateTime cutoff, int batchSize, CancellationToken ct = default)
-    {
-        return await _dbSet.GetContext().Database.ExecuteSqlInterpolatedAsync($"""
-            DELETE FROM idempotency_records
-            WHERE id IN (
-                SELECT id FROM idempotency_records
-                WHERE created_at < {cutoff}
-                ORDER BY created_at
-                LIMIT {batchSize})
-            """, ct);
-    }
 }

@@ -249,16 +249,10 @@ public class TransactionRunnerTests
 [TestClass]
 public class RedisUserRateLimiterTests
 {
-    private static RedisUserRateLimiter LimiterFailingWith(Exception exception, UserRateLimitOptions? options = null)
-    {
-        return LimiterFailingWith(exception, new TestClock(), out _, options);
-    }
-
     private static RedisUserRateLimiter LimiterFailingWith(
         Exception exception,
         TimeProvider time,
-        out Mock<IDatabase> database,
-        UserRateLimitOptions? options = null)
+        out Mock<IDatabase> database)
     {
         database = new Mock<IDatabase>();
         database
@@ -269,7 +263,7 @@ public class RedisUserRateLimiterTests
 
         return new RedisUserRateLimiter(
             connection.Object,
-            options ?? new UserRateLimitOptions(),
+            new UserRateLimitOptions(),
             NullLogger<RedisUserRateLimiter>.Instance,
             time);
     }
@@ -285,11 +279,11 @@ public class RedisUserRateLimiterTests
     public async Task Skips_redis_for_break_duration_after_failure_and_probes_once_then()
     {
         var clock = new TestClock();
-        using var limiter = LimiterFailingWith(new RedisTimeoutException("hung", CommandStatus.Sent), clock, out var database);
+        var limiter = LimiterFailingWith(new RedisTimeoutException("hung", CommandStatus.Sent), clock, out var database);
 
         for (var i = 0; i < 5; i++)
         {
-            Assert.IsTrue((await limiter.AcquireAsync(1, CancellationToken.None)).IsAllowed);
+            Assert.AreEqual(RateLimitStatus.Unavailable, (await limiter.AcquireAsync(1, CancellationToken.None)).Status);
         }
 
         VerifyRedisCalls(database, 1);
@@ -305,7 +299,7 @@ public class RedisUserRateLimiterTests
     public async Task Returns_to_redis_after_successful_probe()
     {
         var clock = new TestClock();
-        using var limiter = LimiterFailingWith(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"), clock, out var database);
+        var limiter = LimiterFailingWith(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"), clock, out var database);
 
         await limiter.AcquireAsync(1, CancellationToken.None);
         database
@@ -322,46 +316,12 @@ public class RedisUserRateLimiterTests
     }
 
     [TestMethod]
-    public async Task Falls_back_to_per_instance_limit_when_redis_is_unavailable()
-    {
-        using var limiter = LimiterFailingWith(
-            new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"),
-            new UserRateLimitOptions { PermitLimit = 3, Window = TimeSpan.FromMinutes(1) });
-
-        for (var i = 0; i < 3; i++)
-        {
-            Assert.IsTrue((await limiter.AcquireAsync(1, CancellationToken.None)).IsAllowed);
-        }
-
-        var rejected = await limiter.AcquireAsync(1, CancellationToken.None);
-        Assert.IsFalse(rejected.IsAllowed);
-        Assert.IsTrue(rejected.RetryAfter > TimeSpan.Zero);
-        Assert.IsTrue((await limiter.AcquireAsync(2, CancellationToken.None)).IsAllowed);
-    }
-
-    [TestMethod]
-    public async Task Allows_request_when_redis_is_unavailable()
-    {
-        using var limiter = LimiterFailingWith(new RedisConnectionException(ConnectionFailureType.UnableToConnect, "down"));
-
-        Assert.IsTrue((await limiter.AcquireAsync(1, CancellationToken.None)).IsAllowed);
-    }
-
-    [TestMethod]
-    public async Task Allows_request_when_redis_times_out()
-    {
-        using var limiter = LimiterFailingWith(new RedisTimeoutException("hung", CommandStatus.Sent));
-
-        Assert.IsTrue((await limiter.AcquireAsync(1, CancellationToken.None)).IsAllowed);
-    }
-
-    [TestMethod]
     public async Task Sliding_window_uses_redis_time_and_frees_oldest_slot()
     {
         using var connection = await ConnectionMultiplexer.ConnectAsync(TestDatabase.RedisConnectionString);
-        using var limiter = new RedisUserRateLimiter(
+        var limiter = new RedisUserRateLimiter(
             connection,
-            new UserRateLimitOptions { PermitLimit = 3, Window = TimeSpan.FromMilliseconds(800) },
+            new UserRateLimitOptions { KeyPrefix = TestDatabase.RateLimitKeyPrefix, PermitLimit = 3, Window = TimeSpan.FromMilliseconds(800) },
             NullLogger<RedisUserRateLimiter>.Instance,
             TimeProvider.System);
         var userId = Random.Shared.NextInt64(1_000_000_000, long.MaxValue);

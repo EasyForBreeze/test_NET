@@ -5,12 +5,21 @@ public interface IUserRateLimiter
     Task<RateLimitDecision> AcquireAsync(long userId, CancellationToken ct);
 }
 
-public sealed record RateLimitDecision(bool IsAllowed, TimeSpan RetryAfter)
+public enum RateLimitStatus
 {
-    public static RateLimitDecision Allowed { get; } = new(true, TimeSpan.Zero);
+    Allowed,
+    Rejected,
+    Unavailable
+}
+
+public sealed record RateLimitDecision(RateLimitStatus Status, TimeSpan RetryAfter)
+{
+    public bool IsAllowed => Status == RateLimitStatus.Allowed;
+
+    public static RateLimitDecision Allowed { get; } = new(RateLimitStatus.Allowed, TimeSpan.Zero);
 
     public static RateLimitDecision Rejected(TimeSpan retryAfter)
     {
-        return new RateLimitDecision(false, retryAfter);
+        return new RateLimitDecision(RateLimitStatus.Rejected, retryAfter);
     }
 }

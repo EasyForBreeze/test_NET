@@ -42,6 +42,20 @@ public class WaitlistRepository : GenericRepository<WaitlistEntry>, IWaitlistRep
             .ToListAsync(ct);
     }
 
+    public IAsyncEnumerable<WaitlistEntry> GetPayableInQueueOrder(long classId, int freeSeats, DateOnly today, long refundUserId, int refund)
+    {
+        var passes = _dbSet.GetContext().Set<Pass>();
+        var candidates = from entry in _dbSet
+                         join pass in passes on entry.UserId equals pass.UserId
+                         where entry.ClassId == classId && entry.Status == WaitlistStatuses.Waiting
+                             && entry.Seats <= freeSeats && pass.ValidUntil >= today
+                             && (long)pass.RemainingVisits + (entry.UserId == refundUserId ? refund : 0) >= entry.Seats
+                         orderby entry.Id
+                         select entry;
+
+        return candidates.AsAsyncEnumerable();
+    }
+
     public async Task<bool> IsWaitingAsync(long userId, long classId, CancellationToken ct = default)
     {
         return await _dbSet.AnyAsync(

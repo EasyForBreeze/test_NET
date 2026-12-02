@@ -30,6 +30,9 @@ public static class DatabaseSeeder
 
     public static async Task SeedAsync(ClubDbContext dbContext, CancellationToken ct = default)
     {
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(ct);
+        // решение: параллельные старты проверяют наличие сида по очереди в одной транзакции с заполнением.
+        await dbContext.Database.ExecuteSqlRawAsync("SELECT pg_advisory_xact_lock(27180, 1)", ct);
         if (await dbContext.Users.AnyAsync(ct))
         {
             return;
@@ -256,6 +259,7 @@ public static class DatabaseSeeder
 
         await dbContext.Enrollments.AddRangeAsync(enrollments, ct);
         await dbContext.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
     }
 
     private static DateTime CreatedBefore(DateTime startsAt, DateTime now, Random random)

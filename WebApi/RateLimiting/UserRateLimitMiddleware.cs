@@ -39,7 +39,8 @@ public sealed class UserRateLimitMiddleware
 
         var retryAfterSeconds = Math.Max(1, (int)Math.Ceiling(decision.RetryAfter.TotalSeconds));
 
-        context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        var unavailable = decision.Status == RateLimitStatus.Unavailable;
+        context.Response.StatusCode = unavailable ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status429TooManyRequests;
         context.Response.Headers.RetryAfter = retryAfterSeconds.ToString(CultureInfo.InvariantCulture);
 
         await problemDetailsService.WriteAsync(new ProblemDetailsContext
@@ -47,9 +48,9 @@ public sealed class UserRateLimitMiddleware
             HttpContext = context,
             ProblemDetails = new ProblemDetails
             {
-                Status = StatusCodes.Status429TooManyRequests,
-                Title = "Too Many Requests",
-                Detail = "Request rate limit exceeded."
+                Status = context.Response.StatusCode,
+                Title = unavailable ? "Service Unavailable" : "Too Many Requests",
+                Detail = unavailable ? "Request rate limiter is temporarily unavailable." : "Request rate limit exceeded."
             }
         });
     }

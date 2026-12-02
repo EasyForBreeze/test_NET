@@ -101,6 +101,7 @@ public class AnalyticsTests : ApiTestBase
     [DataRow("from=2030-01-01&to=2030-01-02T00:00:00Z")]
     [DataRow("from=01.01.2030&to=2030-01-02")]
     [DataRow("from=2030-01-03&to=2030-01-02")]
+    [DataRow("from=2030-01-01&to=2030-01-02&roomId=")]
     [DataRow("from=2030-01-01&to=2030-01-02&roomId=x")]
     public async Task Rejects_invalid_query(string query)
     {

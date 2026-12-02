@@ -223,7 +223,7 @@ public class CreateEnrollmentTests : ApiTestBase
         var key = Guid.NewGuid().ToString();
 
         var first = await (await user.EnrollAsync(scheduledClass.Id, 2, key)).ReadAsync<EnrollmentResponse>();
-        Clock.Advance(TimeSpan.FromMinutes(5));
+        Clock.Advance(TimeSpan.FromDays(30));
         var replay = await user.EnrollAsync(scheduledClass.Id, 2, key);
 
         await replay.ShouldHaveStatusAsync(HttpStatusCode.Created);

@@ -23,8 +23,15 @@ public static class IsoParsing
             return false;
         }
 
+        var timestamp = value.Trim().Replace(',', '.');
+        var separator = timestamp.IndexOf('.');
+        if (separator >= 0 && (separator + 1 == timestamp.Length || !char.IsAsciiDigit(timestamp[separator + 1])))
+        {
+            return false;
+        }
+
         if (!DateTimeOffset.TryParseExact(
-                value.Trim(),
+                timestamp,
                 DateTimeFormats,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal,

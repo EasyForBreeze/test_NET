@@ -1,8 +1,11 @@
 using DataAccessLayer.Entities;
 using DataAccessLayer.UnitOfWork;
+using Microsoft.EntityFrameworkCore;
 using WebApi.Services.Enrollments;
 
 namespace WebApi.Services.Waitlist;
+
+public sealed record LockedWaitlist(int FreeSeats, IReadOnlyList<WaitlistEntry> Entries, IReadOnlyDictionary<long, Pass> Passes);
 
 public sealed class WaitlistPromoter
 {
@@ -13,42 +16,92 @@ public sealed class WaitlistPromoter
         _unitOfWork = unitOfWork;
     }
 
-    // решение: операция, освобождающая места, блокирует абонемент своего клиента вместе с абонементами
-    // ожидающих, одним запросом в порядке user_id, ещё до изменения своего абонемента. Иначе две
-    // отмены на разных занятиях, где клиенты ждут друг у друга, брали бы абонементы в разном порядке.
-    public async Task LockPassesAsync(long classId, long releasingUserId, CancellationToken ct)
+    public async Task<LockedWaitlist> LockAsync(
+        Class scheduledClass, long releasingUserId, int releasedSeats, int refund, DateOnly today, CancellationToken ct)
     {
-        var waiting = await _unitOfWork.Waitlist.GetWaitingForUpdateAsync(classId, ct);
+        var booked = await _unitOfWork.Enrollment.GetActiveSeatsAsync(scheduledClass.Id, ct);
+        var freeSeats = scheduledClass.Capacity - (booked - releasedSeats);
+        var remaining = freeSeats;
+        var selected = new List<WaitlistEntry>();
 
-        await _unitOfWork.Pass.GetByUsersForUpdateAsync(waiting.Select(x => x.UserId).Append(releasingUserId), ct);
+        // решение: строка занятия фиксирует очередь. Читаем её до заполнения мест с учётом
+        // предстоящего возврата, затем блокируем выбранные абонементы и абонемент владельца по user_id.
+        var candidates = _unitOfWork.Waitlist.GetPayableInQueueOrder(scheduledClass.Id, freeSeats, today, releasingUserId, refund);
+        await foreach (var entry in candidates.WithCancellation(ct))
+        {
+            if (entry.Seats > remaining)
+            {
+                continue;
+            }
+
+            selected.Add(entry);
+            remaining -= entry.Seats;
+            if (remaining == 0)
+            {
+                break;
+            }
+        }
+
+        var transaction = _unitOfWork.DbContext.Database.CurrentTransaction!;
+        const string savepoint = "before_waitlist_passes";
+        if (selected.Count > 0)
+        {
+            await transaction.CreateSavepointAsync(savepoint, ct);
+        }
+
+        var passes = await LockPassesAsync(selected, releasingUserId, ct);
+        if (selected.Count > 0)
+        {
+            if (selected.Any(entry => !passes.TryGetValue(entry.UserId, out var pass)
+                || pass.ValidUntil < today
+                || (long)pass.RemainingVisits + (entry.UserId == releasingUserId ? refund : 0) < entry.Seats))
+            {
+                // решение: если баланс изменился, освобождаем пробные блокировки и берём полный набор
+                // в едином порядке. Повторный выбор под блокировками обойдётся без новых попыток.
+                await transaction.RollbackToSavepointAsync(savepoint, ct);
+                foreach (var pass in passes.Values)
+                {
+                    _unitOfWork.DbContext.Entry(pass).State = EntityState.Detached;
+                }
+
+                selected = await _unitOfWork.Waitlist.GetWaitingForUpdateAsync(scheduledClass.Id, ct);
+                passes = await LockPassesAsync(selected, releasingUserId, ct);
+            }
+
+            await transaction.ReleaseSavepointAsync(savepoint, ct);
+        }
+
+        return new LockedWaitlist(freeSeats, selected, passes);
+    }
+
+    private async Task<Dictionary<long, Pass>> LockPassesAsync(IEnumerable<WaitlistEntry> entries, long ownerId, CancellationToken ct)
+    {
+        var passes = await _unitOfWork.Pass.GetByUsersForUpdateAsync(entries.Select(entry => entry.UserId).Append(ownerId), ct);
+        return passes.ToDictionary(pass => pass.UserId);
     }
 
     public async Task<IReadOnlyList<Enrollment>> PromoteAsync(
         Class scheduledClass,
+        LockedWaitlist queue,
         DateTime now,
         CancellationToken ct)
     {
-        var waiting = await _unitOfWork.Waitlist.GetWaitingForUpdateAsync(scheduledClass.Id, ct);
-
-        if (waiting.Count == 0)
+        if (queue.Entries.Count == 0)
         {
             return [];
         }
 
-        var bookedSeats = await _unitOfWork.Enrollment.GetActiveSeatsAsync(scheduledClass.Id, ct);
-        var freeSeats = scheduledClass.Capacity - bookedSeats;
+        var freeSeats = queue.FreeSeats;
 
         if (freeSeats <= 0)
         {
             return [];
         }
 
-        var passes = (await _unitOfWork.Pass.GetByUsersForUpdateAsync(waiting.Select(x => x.UserId), ct))
-            .ToDictionary(x => x.UserId);
         var today = DateOnly.FromDateTime(now);
         var promoted = new List<Enrollment>();
 
-        foreach (var entry in waiting)
+        foreach (var entry in queue.Entries)
         {
             if (freeSeats <= 0)
             {
@@ -66,7 +119,7 @@ public sealed class WaitlistPromoter
 
             // решение: если абонемент ожидающего просрочен или посещений не хватает, его
             // пропускаем, но из очереди не убираем: продлит абонемент — получит следующее место.
-            if (!passes.TryGetValue(entry.UserId, out var pass)
+            if (!queue.Passes.TryGetValue(entry.UserId, out var pass)
                 || BookingRules.CheckPassCanPay(pass, entry.Seats, today) is not null)
             {
                 continue;

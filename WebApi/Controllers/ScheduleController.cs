@@ -53,7 +53,7 @@ public class ScheduleController : BaseApiController
 
         var pageSize = DefaultLimit;
 
-        if (limit is not null
+        if (Request.Query.ContainsKey(nameof(limit))
             && (!int.TryParse(limit, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out pageSize)
                 || pageSize < 1
                 || pageSize > MaxLimit))
@@ -63,7 +63,7 @@ public class ScheduleController : BaseApiController
 
         ScheduleCursor? cursor = null;
 
-        if (continuationToken is not null
+        if (Request.Query.ContainsKey(nameof(continuationToken))
             && ModelState.IsValid
             && !ContinuationToken.TryDecode(
                 continuationToken,

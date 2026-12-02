@@ -8,6 +8,24 @@ namespace WebApi.Tests.Api;
 public class ChangeSeatsTests : ApiTestBase
 {
     [TestMethod]
+    public async Task Concurrent_changes_return_each_operations_seats_and_balance()
+    {
+        const int visits = 25;
+        var user = await TestData.CreateUserAsync(remainingVisits: visits);
+        var scheduledClass = await TestData.CreateClassAsync(capacity: visits);
+        var enrollment = await user.EnrollOkAsync(scheduledClass.Id, 1);
+
+        await Task.WhenAll(Enumerable.Range(1, visits).Select(async seats =>
+        {
+            var response = await user.ChangeSeatsAsync(enrollment.Id, seats);
+            await response.ShouldHaveStatusAsync(HttpStatusCode.OK);
+            var card = await response.ReadAsync<EnrollmentCardResponse>();
+            Assert.AreEqual(seats, card!.Seats);
+            Assert.AreEqual(visits - seats, card.Pass.RemainingVisits);
+        }));
+    }
+
+    [TestMethod]
     public async Task Increase_charges_difference_and_returns_full_card()
     {
         var user = await TestData.CreateUserAsync(remainingVisits: 10);

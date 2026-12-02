@@ -15,7 +15,8 @@ public class ApiApplicationFactory : WebApplicationFactory<Program>
             configuration.AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["ConnectionStrings:Postgres"] = TestDatabase.PostgresConnectionString,
-                ["ConnectionStrings:Redis"] = TestDatabase.RedisConnectionString
+                ["ConnectionStrings:Redis"] = TestDatabase.RedisConnectionString,
+                ["RateLimiting:KeyPrefix"] = TestDatabase.RateLimitKeyPrefix
             });
         });
     }

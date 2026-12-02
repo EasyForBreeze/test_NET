@@ -1,5 +1,4 @@
 using Npgsql;
-using StackExchange.Redis;
 
 namespace WebApi.Tests;
 
@@ -17,6 +16,8 @@ public static class TestDatabase
     private static string? _databaseName;
 
     public static string PostgresConnectionString { get; private set; } = null!;
+
+    public static string RateLimitKeyPrefix { get; } = $"club:tests:{Guid.NewGuid():N}:rate-limit";
 
     public static string RedisConnectionString { get; private set; } = null!;
 
@@ -39,21 +40,6 @@ public static class TestDatabase
         {
             Database = _databaseName
         }.ConnectionString;
-
-        await FlushCacheAsync();
-    }
-
-    private static async Task FlushCacheAsync()
-    {
-        var options = ConfigurationOptions.Parse(RedisConnectionString);
-        options.AllowAdmin = true;
-
-        using var connection = await ConnectionMultiplexer.ConnectAsync(options);
-
-        foreach (var endpoint in connection.GetEndPoints())
-        {
-            await connection.GetServer(endpoint).FlushDatabaseAsync(options.DefaultDatabase ?? 0);
-        }
     }
 
     [AssemblyCleanup]

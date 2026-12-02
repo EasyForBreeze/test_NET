@@ -152,6 +152,21 @@ public class ScheduleTests : ApiTestBase
     }
 
     [TestMethod]
+    public async Task Submicrosecond_bounds_keep_the_interval_half_open()
+    {
+        var user = await TestData.CreateUserAsync();
+        var room = await TestData.CreateRoomAsync();
+        var start = TestData.FarFutureDay();
+        var scheduledClass = await TestData.CreateClassAsync(room.Id, start);
+        var boundary = start.AddTicks(1);
+
+        var before = await user.Client.GetAsync($"/schedule?roomId={room.Id}&from={start:O}&to={boundary:O}");
+        var after = await user.Client.GetAsync($"/schedule?roomId={room.Id}&from={boundary:O}&to={DateTime.MaxValue:O}");
+        Assert.AreEqual(scheduledClass.Id, (await before.ReadAsync<ScheduleResponse>())!.Items.Single().ClassId);
+        Assert.AreEqual(0, (await after.ReadAsync<ScheduleResponse>())!.Items.Count);
+    }
+
+    [TestMethod]
     public async Task Unknown_room_gives_empty_list()
     {
         var user = await TestData.CreateUserAsync();
@@ -184,6 +199,10 @@ public class ScheduleTests : ApiTestBase
     }
 
     [TestMethod]
+    [DataRow("from=2030-01-01&to=2030-01-02&limit=")]
+    [DataRow("from=2030-01-01&to=2030-01-02&limit=%20")]
+    [DataRow("from=2030-01-01&to=2030-01-02&roomId=")]
+    [DataRow("from=2030-01-01&to=2030-01-02&continuationToken=")]
     [DataRow("to=2030-01-02T00:00:00Z")]
     [DataRow("from=2030-01-01T00:00:00Z")]
     [DataRow("from=yesterday&to=2030-01-02T00:00:00Z")]

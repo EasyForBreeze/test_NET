@@ -69,7 +69,7 @@ public abstract class BaseApiController : ControllerBase
 
     protected long? ReadOptionalId(string? value, string name)
     {
-        if (value is null)
+        if (!Request.Query.ContainsKey(name))
         {
             return null;
         }

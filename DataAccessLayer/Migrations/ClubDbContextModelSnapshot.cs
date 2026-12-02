@@ -122,7 +122,7 @@ namespace DataAccessLayer.Migrations
 
                     b.ToTable("enrollments", null, t =>
                         {
-                            t.HasCheckConstraint("CK_enrollments_refunded_visits", "(status = 'active' AND refunded_visits IS NULL) OR (status = 'cancelled' AND refunded_visits BETWEEN 0 AND seats)");
+                            t.HasCheckConstraint("CK_enrollments_refunded_visits", "(status = 'active' AND refunded_visits IS NULL) OR (status = 'cancelled' AND refunded_visits IS NOT NULL AND refunded_visits BETWEEN 0 AND seats)");
 
                             t.HasCheckConstraint("CK_enrollments_seats_positive", "seats > 0");
 
@@ -168,9 +168,6 @@ namespace DataAccessLayer.Migrations
                         .HasColumnName("user_id");
 
                     b.HasKey("Id");
-
-                    b.HasIndex(new[] { "CreatedAt" }, "IX_idempotency_records_created_at")
-                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.HasIndex(new[] { "UserId", "Scope", "KeyHash" }, "UX_idempotency_records_user_scope_key")
                         .IsUnique();

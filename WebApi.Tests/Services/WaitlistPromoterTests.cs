@@ -31,6 +31,7 @@ public class WaitlistPromoterTests : ApiTestBase
 
     private static async Task<T> PromoteAndInspectAsync<T>(
         long classId,
+        long releasingUserId,
         Func<IUnitOfWork, IReadOnlyList<Enrollment>, Task<T>> inspect)
     {
         using var scope = TestHost.Factory.Services.CreateScope();
@@ -39,7 +40,8 @@ public class WaitlistPromoterTests : ApiTestBase
 
         await using var transaction = await unitOfWork.DbContext.Database.BeginTransactionAsync();
         var scheduledClass = await unitOfWork.Class.GetForUpdateAsync(classId);
-        var promoted = await promoter.PromoteAsync(scheduledClass!, Clock.UtcNow, CancellationToken.None);
+        var queue = await promoter.LockAsync(scheduledClass!, releasingUserId, 0, 0, Clock.Today, CancellationToken.None);
+        var promoted = await promoter.PromoteAsync(scheduledClass!, queue, Clock.UtcNow, CancellationToken.None);
         var result = await inspect(unitOfWork, promoted);
         await transaction.RollbackAsync();
 
@@ -67,7 +69,7 @@ public class WaitlistPromoterTests : ApiTestBase
         await WaitAsync(lastFit.Id, scheduledClass.Id, 1);
 
         var (promotedUsers, statuses, passes, activeSeats) = await PromoteAndInspectAsync(
-            scheduledClass.Id,
+            scheduledClass.Id, holder.Id,
             async (unitOfWork, promoted) => (
                 promoted.Select(x => x.UserId).ToArray(),
                 await unitOfWork.Waitlist.Query()
@@ -102,9 +104,9 @@ public class WaitlistPromoterTests : ApiTestBase
         await TestData.CreateEnrollmentAsync(holder.Id, fullClass.Id, 2);
         var entry = await WaitAsync(waiter.Id, fullClass.Id, 1);
 
-        var fromFull = await PromoteAndInspectAsync(fullClass.Id, async (unitOfWork, promoted) =>
+        var fromFull = await PromoteAndInspectAsync(fullClass.Id, holder.Id, async (unitOfWork, promoted) =>
             (promoted.Count, (await unitOfWork.Waitlist.FindReadOnlyAsync(entry.Id))!.Status));
-        var fromEmpty = await PromoteAndInspectAsync(emptyQueueClass.Id, (_, promoted) => Task.FromResult(promoted.Count));
+        var fromEmpty = await PromoteAndInspectAsync(emptyQueueClass.Id, holder.Id, (_, promoted) => Task.FromResult(promoted.Count));
 
         Assert.AreEqual((0, WaitlistStatuses.Waiting), fromFull);
         Assert.AreEqual(0, fromEmpty);

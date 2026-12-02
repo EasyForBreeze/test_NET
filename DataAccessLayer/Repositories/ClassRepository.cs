@@ -37,9 +37,9 @@ public class ClassRepository : GenericRepository<Class>, IClassRepository
         long userId,
         CancellationToken ct = default)
     {
-        var query = _dbSet
-            .AsNoTracking()
-            .Where(x => x.StartsAt >= filter.FromInclusive && x.StartsAt < filter.ToExclusive);
+        var from = CeilingToMicrosecond(filter.FromInclusive);
+        var to = CeilingToMicrosecond(filter.ToExclusive);
+        var query = _dbSet.AsNoTracking().Where(x => x.StartsAt >= from && x.StartsAt < to);
 
         if (filter.RoomId is { } roomId)
         {
@@ -76,15 +76,30 @@ public class ClassRepository : GenericRepository<Class>, IClassRepository
             .ToListAsync(ct);
     }
 
-    // решение: день считается через AT TIME ZONE 'UTC', чтобы дата не зависела от часового пояса
-    // сессии Postgres; период задан диапазоном по starts_at, чтобы работал индекс. Границу «день
-    // после to» считает Postgres: в .NET to.AddDays(1) падает на 9999-12-31.
+    // решение: обе границы полуоткрытого интервала округляем вверх до точности timestamptz.
+    // Для верхнего предела диапазона Npgsql передаёт DateTime.MaxValue как infinity.
+    private static DateTime CeilingToMicrosecond(DateTime value)
+    {
+        var remainder = value.Ticks % TimeSpan.TicksPerMicrosecond;
+        if (remainder == 0)
+        {
+            return value;
+        }
+
+        var rounded = value.Ticks + TimeSpan.TicksPerMicrosecond - remainder;
+        return new DateTime(Math.Min(rounded, DateTime.MaxValue.Ticks), DateTimeKind.Utc);
+    }
+
+    // решение: границы — UTC-моменты от полуночи до последнего тика дня включительно.
+    // Так крайние календарные даты не превращаются в бесконечность при передаче параметра типа date.
     public async Task<List<RoomLoadRow>> GetRoomLoadAsync(
         DateOnly from,
         DateOnly to,
         long? roomId,
         CancellationToken ct = default)
     {
+        var fromUtc = from.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var throughUtc = to.ToDateTime(TimeOnly.MaxValue, DateTimeKind.Utc);
         var filterByRoom = roomId.HasValue;
         var roomValue = roomId ?? 0;
 
@@ -104,8 +119,8 @@ public class ClassRepository : GenericRepository<Class>, IClassRepository
                     WHERE e.class_id = c.id AND e.status = 'active'
                 ) b ON TRUE
                 WHERE NOT c.is_cancelled
-                  AND c.starts_at >= ({from}::date)::timestamp AT TIME ZONE 'UTC'
-                  AND c.starts_at < ({to}::date + 1)::timestamp AT TIME ZONE 'UTC'
+                  AND c.starts_at >= {fromUtc}
+                  AND c.starts_at <= {throughUtc}
                   AND (NOT {filterByRoom} OR c.room_id = {roomValue})
                 GROUP BY 1, 2, 3
                 ORDER BY 1, 2

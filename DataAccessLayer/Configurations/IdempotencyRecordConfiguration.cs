@@ -30,9 +30,5 @@ public class IdempotencyRecordConfiguration : IEntityTypeConfiguration<Idempoten
         builder
             .HasIndex(x => new { x.UserId, x.Scope, x.KeyHash }, "UX_idempotency_records_user_scope_key")
             .IsUnique();
-
-        builder
-            .HasIndex(x => x.CreatedAt, "IX_idempotency_records_created_at")
-            .IsCreatedConcurrently();
     }
 }

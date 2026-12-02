@@ -4,9 +4,7 @@ using WebApi.Contracts.Enrollments;
 
 namespace WebApi.Services.Enrollments;
 
-// решение: карточка читается из базы одним запросом, без кэша. Бронь и абонемент после операций
-// API обязаны быть актуальными, поэтому их всё равно пришлось бы читать из базы, а кэшировать
-// остаётся только занятие — и обращение к Redis стоит столько же, сколько сэкономленный JOIN.
+// решение: один запрос даёт согласованную карточку с текущим остатком посещений после записи или возврата.
 public sealed class EnrollmentCardService
 {
     private readonly IUnitOfWork _unitOfWork;

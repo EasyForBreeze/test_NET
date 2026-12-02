@@ -12,34 +12,12 @@ namespace DataAccessLayer.Migrations
     /// <inheritdoc />
     public partial class NonBlockingIndexesAndPassUniqueness : Migration
     {
-        private const int BackfillBatchSize = 10000;
-
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // решение: отменённые брони сида не списывали посещения, то есть по балансу абонемента
-            // возвращены целиком, поэтому refunded_visits = seats — как и в сидере. Заполняем
-            // диапазонами id с COMMIT после каждого: короткие транзакции не держат строки и не
-            // раздувают таблицу одним большим UPDATE.
-            migrationBuilder.RunOutsideTransaction($"""
-                DO $$
-                DECLARE
-                    batch_start bigint := 0;
-                    max_id bigint;
-                BEGIN
-                    SELECT coalesce(max(id), 0) INTO max_id FROM enrollments;
-                    WHILE batch_start < max_id LOOP
-                        UPDATE enrollments
-                        SET refunded_visits = seats
-                        WHERE id > batch_start
-                          AND id <= batch_start + {BackfillBatchSize}
-                          AND status = 'cancelled'
-                          AND refunded_visits IS NULL;
-                        batch_start := batch_start + {BackfillBatchSize};
-                        COMMIT;
-                    END LOOP;
-                END $$
-                """);
+            // решение: старые отменённые брони сида возвращены целиком. Берём только строки
+            // с пропущенной суммой, пачками по существующим id.
+            migrationBuilder.BackfillCancelledRefunds(useSeats: true);
 
             migrationBuilder.RunOutsideTransaction(
                 "ALTER TABLE passes VALIDATE CONSTRAINT \"CK_passes_remaining_visits_non_negative\"");

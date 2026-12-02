@@ -16,7 +16,7 @@ public class EnrollmentConfiguration : IEntityTypeConfiguration<Enrollment>
             // значения молча отдала бы refundedVisits = 0, а у активной оно не имеет смысла.
             table.HasCheckConstraint(
                 "CK_enrollments_refunded_visits",
-                "(status = 'active' AND refunded_visits IS NULL) OR (status = 'cancelled' AND refunded_visits BETWEEN 0 AND seats)");
+                "(status = 'active' AND refunded_visits IS NULL) OR (status = 'cancelled' AND refunded_visits IS NOT NULL AND refunded_visits BETWEEN 0 AND seats)");
         });
 
         builder.HasKey(x => x.Id);

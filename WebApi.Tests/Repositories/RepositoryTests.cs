@@ -5,7 +5,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using WebApi.Tests.Infrastructure;
-using WebApi.Tests.Services;
 
 namespace WebApi.Tests.Repositories;
 
@@ -294,6 +293,20 @@ public class RepositoryTests : ApiTestBase
     }
 
     [TestMethod]
+    public async Task Cancelled_enrollment_requires_refund_amount()
+    {
+        var user = await TestData.CreateUserAsync();
+        var scheduledClass = await TestData.CreateClassAsync();
+        var enrollment = await TestData.CreateEnrollmentAsync(user.Id, scheduledClass.Id, 1, EnrollmentStatuses.Cancelled);
+
+        var error = await Assert.ThrowsExceptionAsync<PostgresException>(() => TestData.WithDbAsync(db =>
+            db.Enrollments.Where(e => e.Id == enrollment.Id).ExecuteUpdateAsync(update =>
+                update.SetProperty(e => e.RefundedVisits, (int?)null))));
+
+        Assert.AreEqual("CK_enrollments_refunded_visits", error.ConstraintName);
+    }
+
+    [TestMethod]
     public async Task Idempotency_find_and_lock()
     {
         var user = await TestData.CreateUserAsync();
@@ -322,34 +335,5 @@ public class RepositoryTests : ApiTestBase
 
         Assert.AreEqual("REQ", found!.RequestHash);
         Assert.IsNull(otherScope);
-    }
-
-    [TestMethod]
-    public async Task Idempotency_deletes_records_created_before_cutoff_in_batches()
-    {
-        var user = await TestData.CreateUserAsync();
-        var old = Clock.UtcNow.AddDays(-30);
-
-        var deleted = await InTransactionAsync(async unitOfWork =>
-        {
-            for (var i = 0; i < 3; i++)
-            {
-                await unitOfWork.Idempotency.CreateAsync(IdempotencyCleanupTests.Record(user.Id, $"OLD{i}", old));
-            }
-
-            await unitOfWork.Idempotency.CreateAsync(IdempotencyCleanupTests.Record(user.Id, "FRESH", Clock.UtcNow));
-            await unitOfWork.SaveChangesAsync();
-
-            var cutoff = old.AddDays(1);
-
-            return (
-                First: await unitOfWork.Idempotency.DeleteCreatedBeforeAsync(cutoff, 2),
-                Second: await unitOfWork.Idempotency.DeleteCreatedBeforeAsync(cutoff, 2),
-                Fresh: await unitOfWork.Idempotency.FindAsync(user.Id, "enrollment", "FRESH"));
-        });
-
-        Assert.AreEqual(2, deleted.First);
-        Assert.AreEqual(1, deleted.Second);
-        Assert.IsNotNull(deleted.Fresh);
     }
 }

@@ -1,4 +1,3 @@
-using System.Threading.RateLimiting;
 using StackExchange.Redis;
 
 namespace WebApi.RateLimiting;
@@ -7,10 +6,8 @@ namespace WebApi.RateLimiting;
 // 120 запросов на стыке минут, а счётчик в памяти процесса не работает, когда экземпляров
 // приложения несколько. Lua-скрипт делает проверку и запись одной атомарной операцией,
 // а время берёт у самого Redis, чтобы расхождение часов экземпляров не сдвигало окно.
-public sealed class RedisUserRateLimiter : IUserRateLimiter, IDisposable
+public sealed class RedisUserRateLimiter : IUserRateLimiter
 {
-    private const int FallbackSegmentsPerWindow = 6;
-
     private const string Script = """
         local time = redis.call('TIME')
         local now = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
@@ -32,7 +29,7 @@ public sealed class RedisUserRateLimiter : IUserRateLimiter, IDisposable
     private readonly UserRateLimitOptions _options;
     private readonly ILogger<RedisUserRateLimiter> _logger;
     private readonly TimeProvider _time;
-    private readonly PartitionedRateLimiter<long> _fallback;
+    private const long ProbeInFlight = long.MaxValue;
     private long _brokenUntilTicks;
 
     public RedisUserRateLimiter(
@@ -45,41 +42,28 @@ public sealed class RedisUserRateLimiter : IUserRateLimiter, IDisposable
         _options = options;
         _logger = logger;
         _time = time;
-        _fallback = PartitionedRateLimiter.Create<long, long>(userId => RateLimitPartition.GetSlidingWindowLimiter(
-            userId,
-            _ => new SlidingWindowRateLimiterOptions
-            {
-                PermitLimit = options.PermitLimit,
-                Window = options.Window,
-                SegmentsPerWindow = FallbackSegmentsPerWindow,
-                QueueLimit = 0,
-                AutoReplenishment = true
-            }));
-    }
-
-    public static string Key(long userId)
-    {
-        return $"club:rate-limit:{userId}";
     }
 
     public async Task<RateLimitDecision> AcquireAsync(long userId, CancellationToken ct)
     {
-        if (!TryUseRedis())
+        if (!TryUseRedis(out var isProbe))
         {
-            return AcquireLocally(userId);
+            return new RateLimitDecision(RateLimitStatus.Unavailable, BreakDuration);
         }
 
+        var probeSucceeded = false;
         var windowMs = (long)_options.Window.TotalMilliseconds;
 
         try
         {
             var result = await _connection.GetDatabase().ScriptEvaluateAsync(
                 Script,
-                [Key(userId)],
+                [$"{_options.KeyPrefix}:{userId}"],
                 [windowMs, _options.PermitLimit, Guid.NewGuid().ToString("N")]);
 
-            if (Interlocked.Exchange(ref _brokenUntilTicks, 0) != 0)
+            if (isProbe)
             {
+                probeSucceeded = true;
                 _logger.LogInformation("Redis rate limiter is available again");
             }
 
@@ -91,26 +75,31 @@ public sealed class RedisUserRateLimiter : IUserRateLimiter, IDisposable
         }
         catch (Exception exception) when (exception is RedisException or RedisTimeoutException)
         {
-            // решение: при недоступном или зависшем Redis лимит не снимается, а считается в памяти
-            // экземпляра: отказать всем из-за сбоя Redis хуже, а совсем без лимита сбой открывает
-            // дорогу перегрузке. При N экземплярах худший случай — N×лимит, а не бесконечность.
-            // RedisTimeoutException не наследует RedisException, поэтому ловим его отдельно.
+            // решение: при сбое Redis отвечаем 503, чтобы не выдать пользователю вторую квоту.
             var brokenUntil = (_time.GetUtcNow() + BreakDuration).UtcTicks;
 
-            if (Interlocked.Exchange(ref _brokenUntilTicks, brokenUntil) == 0)
+            if (!isProbe && Interlocked.CompareExchange(ref _brokenUntilTicks, brokenUntil, 0) == 0)
             {
-                _logger.LogError(exception, "Redis rate limiter is unavailable, per-instance limit applied");
+                _logger.LogError(exception, "Redis rate limiter is unavailable");
             }
 
-            return AcquireLocally(userId);
+            return new RateLimitDecision(RateLimitStatus.Unavailable, BreakDuration);
+        }
+        finally
+        {
+            if (isProbe)
+            {
+                Interlocked.Exchange(ref _brokenUntilTicks, probeSucceeded ? 0 : (_time.GetUtcNow() + BreakDuration).UtcTicks);
+            }
         }
     }
 
     // решение: после сбоя Redis не опрашивается BreakDuration: иначе при зависшем Redis каждый запрос
     // ждал бы таймаут, а лог заполнялся ошибкой на каждый запрос. Затем Redis проверяет один запрос,
-    // остальные до его ответа считаются в памяти; ошибка пишется в лог один раз за сбой.
-    private bool TryUseRedis()
+    // остальные до его ответа получают 503; ошибка пишется в лог один раз за сбой.
+    private bool TryUseRedis(out bool isProbe)
     {
+        isProbe = false;
         var brokenUntil = Interlocked.Read(ref _brokenUntilTicks);
 
         if (brokenUntil == 0)
@@ -120,25 +109,8 @@ public sealed class RedisUserRateLimiter : IUserRateLimiter, IDisposable
 
         var now = _time.GetUtcNow().UtcTicks;
 
-        return now >= brokenUntil
-            && Interlocked.CompareExchange(ref _brokenUntilTicks, now + BreakDuration.Ticks, brokenUntil) == brokenUntil;
-    }
-
-    public void Dispose()
-    {
-        _fallback.Dispose();
-    }
-
-    private RateLimitDecision AcquireLocally(long userId)
-    {
-        using var lease = _fallback.AttemptAcquire(userId);
-
-        if (lease.IsAcquired)
-        {
-            return RateLimitDecision.Allowed;
-        }
-
-        return RateLimitDecision.Rejected(
-            lease.TryGetMetadata(MetadataName.RetryAfter, out var retryAfter) ? retryAfter : _options.Window);
+        isProbe = now >= brokenUntil
+            && Interlocked.CompareExchange(ref _brokenUntilTicks, ProbeInFlight, brokenUntil) == brokenUntil;
+        return isProbe;
     }
 }
